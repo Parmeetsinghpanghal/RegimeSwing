@@ -248,7 +248,7 @@ def run_alert_cycle(config: Dict, top_n: int = 5, min_score: float = 60,
     logger.info(f"Regime: {regime.regime} (confidence: {regime.confidence:.0%})")
 
     # Score universe
-    scorer = create_scorer(config.get('scoring'))
+    scorer = create_scorer(config)  # Pass full config
     scores = scorer.score_universe(df, regime_info, 'trend_pullback', min_score=min_score)
     top_picks = scorer.get_top_picks(scores, top_n=top_n, require_backtest=require_backtest)
 
