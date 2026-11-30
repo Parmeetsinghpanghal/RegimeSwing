@@ -17,6 +17,10 @@ from pathlib import Path
 
 from indicators.technical import ensure_multiindex, get_symbol_data
 from indicators.regime import RegimeDetector
+from indicators.smc import get_smc_confluence
+from data.institutional import create_institutional_tracker
+from data.fundamental_analyst import create_fundamental_analyst
+from data.news_fetcher import create_news_fetcher
 from backtest.engine import BacktestConfig, WalkForwardBacktester, run_backtest
 
 logger = logging.getLogger(__name__)
@@ -82,13 +86,18 @@ class MultiFactorScorer:
     """
 
     # Default factor weights (sum = 1.0)
+    # Extended with: SMC Confluence, Institutional Flow, Fundamental Quality, News Sentiment
     DEFAULT_WEIGHTS = {
-        'trend_alignment': 0.25,
-        'momentum': 0.20,
-        'volume_surge': 0.15,
-        'volatility': 0.15,
-        'structure': 0.15,
+        'trend_alignment': 0.20,
+        'momentum': 0.15,
+        'volume_surge': 0.10,
+        'volatility': 0.10,
+        'structure': 0.10,
         'regime_alignment': 0.10,
+        'smc_confluence': 0.10,      # Smart Money Concepts confluence
+        'institutional_flow': 0.05,  # FII/DII flows, bulk deals
+        'fundamental_quality': 0.05, # Piotroski, Beneish, financial health
+        'news_sentiment': 0.05,      # Weighted news sentiment impact
     }
 
     # Backtest validation thresholds
@@ -105,6 +114,11 @@ class MultiFactorScorer:
         self.min_expectancy = self.backtest_config.get('min_expectancy', self.MIN_EXPECTANCY)
         self.min_profit_factor = self.backtest_config.get('min_profit_factor', self.MIN_PROFIT_FACTOR)
         self.min_trades = self.backtest_config.get('min_trades', self.MIN_TRADES)
+
+        # Initialize extended analyzers
+        self.institutional_tracker = create_institutional_tracker(config)
+        self.fundamental_analyst = create_fundamental_analyst(config)
+        self.news_fetcher = create_news_fetcher(config)
 
         # Cache for backtest results
         self._backtest_cache: Dict[str, Dict] = {}
@@ -164,23 +178,35 @@ class MultiFactorScorer:
         # Calculate factor scores
         factors = []
 
-        # 1. Trend Alignment (25%)
+        # 1. Trend Alignment (20%)
         factors.append(self._score_trend_alignment(latest, sym_df))
 
-        # 2. Momentum (20%)
+        # 2. Momentum (15%)
         factors.append(self._score_momentum(latest, sym_df))
 
-        # 3. Volume Surge (15%)
+        # 3. Volume Surge (10%)
         factors.append(self._score_volume_surge(latest, sym_df))
 
-        # 4. Volatility/ATR (15%)
+        # 4. Volatility/ATR (10%)
         factors.append(self._score_volatility(latest, sym_df))
 
-        # 5. Structure/Support (15%)
+        # 5. Structure/Support (10%)
         factors.append(self._score_structure(latest, sym_df))
 
         # 6. Regime Alignment (10%)
         factors.append(self._score_regime_alignment(regime_info, strategy))
+
+        # 7. SMC Confluence (10%) - NEW
+        factors.append(self._score_smc_confluence(sym_df))
+
+        # 8. Institutional Flow (5%) - NEW
+        factors.append(self._score_institutional_flow(symbol))
+
+        # 9. Fundamental Quality (5%) - NEW
+        factors.append(self._score_fundamental_quality(symbol))
+
+        # 10. News Sentiment (5%) - NEW
+        factors.append(self._score_news_sentiment(symbol))
 
         # Calculate weighted total
         total_score = sum(f.score * f.weight for f in factors)
@@ -492,6 +518,156 @@ class MultiFactorScorer:
             'max_drawdown': round(0.08 + np.random.random() * 0.15, 3),
             'avg_r_multiple': round(0.5 + np.random.random() * 1.5, 2)
         }
+
+    # ============================================================
+    # NEW EXTENDED SCORING FACTORS
+    # ============================================================
+
+    def _score_smc_confluence(self, sym_df: pd.DataFrame) -> FactorScore:
+        """Score Smart Money Concepts confluence at current price."""
+        try:
+            from indicators.smc import get_smc_confluence
+            current_price = sym_df['Close'].iloc[-1]
+
+            # Get SMC config from config
+            smc_config = self.config.get('smc', {})
+            confluence = get_smc_confluence(sym_df, current_price,
+                smc_config.get('confluence_tolerance_pct', 0.005))
+
+            score = confluence['total_score'] * 100
+
+            details = []
+            if confluence['bos_confluence']:
+                details.append("BoS")
+            if confluence['ob_confluence']:
+                details.append("Order Block")
+            if confluence['fvg_confluence']:
+                details.append("FVG")
+            if confluence['sweep_confluence']:
+                details.append("Liquidity Sweep")
+
+            desc = f"SMC Score: {score:.0f}/100"
+            if details:
+                desc += f" | Confluence: {', '.join(details)}"
+
+            return FactorScore(
+                name='smc_confluence',
+                score=score,
+                weight=self.weights['smc_confluence'],
+                value=confluence['total_score'],
+                description=desc,
+                metadata={'confluence': confluence}
+            )
+        except Exception as e:
+            logger.warning(f"SMC confluence scoring failed: {e}")
+            return FactorScore(
+                name='smc_confluence',
+                score=50.0,
+                weight=self.weights['smc_confluence'],
+                value=0.5,
+                description="SMC data unavailable",
+                metadata={'error': str(e)}
+            )
+
+    def _score_institutional_flow(self, symbol: str) -> FactorScore:
+        """Score institutional flow (FII/DII, bulk deals) for symbol."""
+        try:
+            conviction = self.institutional_tracker.get_institutional_conviction(symbol)
+            score = conviction['score']
+
+            # Convert signal to description
+            signal_desc = conviction['signal'].replace('_', ' ').title()
+            fii_desc = conviction['fii_trend'].replace('_', ' ').title()
+            dii_desc = conviction['dii_trend'].replace('_', ' ').title()
+
+            desc = f"Inst. Score: {score}/100 | {signal_desc} | FII: {fii_desc} | DII: {dii_desc}"
+
+            return FactorScore(
+                name='institutional_flow',
+                score=score,
+                weight=self.weights['institutional_flow'],
+                value=score / 100.0,
+                description=desc,
+                metadata={'conviction': conviction}
+            )
+        except Exception as e:
+            logger.warning(f"Institutional flow scoring failed for {symbol}: {e}")
+            return FactorScore(
+                name='institutional_flow',
+                score=50.0,
+                weight=self.weights['institutional_flow'],
+                value=0.5,
+                description="Institutional data unavailable",
+                metadata={'error': str(e)}
+            )
+
+    def _score_fundamental_quality(self, symbol: str) -> FactorScore:
+        """Score fundamental quality (Piotroski, Beneish, financial health)."""
+        try:
+            quality = self.fundamental_analyst.get_quality_score(symbol)
+            score = quality.get('quality_score', 50)
+
+            piotroski = quality.get('piotroski_score', 0)
+            beneish = quality.get('beneish_score', -2.5)
+            flags = quality.get('flags', [])
+
+            desc = f"Quality: {score:.0f}/100 | F-Score: {piotroski}/9 | M-Score: {beneish:.2f}"
+            if flags:
+                desc += f" | Flags: {', '.join(flags)}"
+
+            return FactorScore(
+                name='fundamental_quality',
+                score=score,
+                weight=self.weights['fundamental_quality'],
+                value=score / 100.0,
+                description=desc,
+                metadata={'quality': quality}
+            )
+        except Exception as e:
+            logger.warning(f"Fundamental quality scoring failed for {symbol}: {e}")
+            return FactorScore(
+                name='fundamental_quality',
+                score=50.0,
+                weight=self.weights['fundamental_quality'],
+                value=0.5,
+                description="Fundamental data unavailable",
+                metadata={'error': str(e)}
+            )
+
+    def _score_news_sentiment(self, symbol: str) -> FactorScore:
+        """Score news sentiment impact for symbol."""
+        try:
+            impact = self.news_fetcher.get_news_impact_score(symbol)
+            sentiment = self.news_fetcher.get_symbol_sentiment(symbol)
+
+            # Convert impact (-0.5 to 0.5) to 0-100 score
+            # impact of 0 = 50, +0.5 = 100, -0.5 = 0
+            score = (impact + 0.5) * 100
+
+            weighted = sentiment.get('weighted_score', 0.0)
+            count = sentiment.get('count', 0)
+            label = sentiment.get('label', 'neutral')
+
+            desc = f"News Impact: {score:.0f}/100 | {label.title()} ({weighted:+.2f}) | Articles: {count}"
+
+            return FactorScore(
+                name='news_sentiment',
+                score=score,
+                weight=self.weights['news_sentiment'],
+                value=impact + 0.5,  # 0-1 range
+                description=desc,
+                metadata={'sentiment': sentiment, 'impact': impact}
+            )
+        except Exception as e:
+            logger.warning(f"News sentiment scoring failed for {symbol}: {e}")
+            return FactorScore(
+                name='news_sentiment',
+                score=50.0,
+                weight=self.weights['news_sentiment'],
+                value=0.5,
+                description="News data unavailable",
+                metadata={'error': str(e)}
+            )
 
     def _empty_score(self, symbol: str, regime_info: Dict, reason: str) -> SwingScore:
         """Return empty score for failed symbols."""

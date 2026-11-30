@@ -9,6 +9,8 @@ from .universe import (
     get_nifty_next50_symbols, get_universe, fetch_nifty200_constituents
 )
 from .cache import OHLCVCache, get_cache, fetch_nifty200_batch
+from .institutional import InstitutionalTracker, create_institutional_tracker
+from .fundamental_analyst import FundamentalAnalyst, create_fundamental_analyst
 
 __all__ = [
     'DataFetcher',
@@ -27,4 +29,8 @@ __all__ = [
     'OHLCVCache',
     'get_cache',
     'fetch_nifty200_batch',
+    'InstitutionalTracker',
+    'create_institutional_tracker',
+    'FundamentalAnalyst',
+    'create_fundamental_analyst',
 ]

@@ -21,6 +21,9 @@ try:
     TRANSFORMERS_AVAILABLE = True
 except ImportError:
     TRANSFORMERS_AVAILABLE = False
+    AutoTokenizer = None
+    AutoModelForSequenceClassification = None
+    torch = None
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,14 @@ class NewsFetcher:
         if self.news_config.get('sentiment_model') == 'finbert' and True:  # TRANSFORMERS_AVAILABLE
             self._init_finbert()
 
+        # Initialize session for HTTP requests
+        self.session = requests.Session()
+        self.session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.9',
+        })
+
         # Initialize SQLite cache
         self._init_cache_db()
 
@@ -64,10 +75,31 @@ class NewsFetcher:
             'business_standard': 'https://www.business-standard.com/rss/markets-106.rss',
             'livemint': 'https://www.livemint.com/rss/markets',
             'nse_announcements': 'https://www.nseindia.com/api/corporate-announcements',
+            'google_news_market': 'https://news.google.com/rss/search?q=NSE+stock+market&hl=en-IN&gl=IN&ceid=IN:en',
+            'google_news_stocks': 'https://news.google.com/rss/search?q=Indian+stocks+NSE+BSE&hl=en-IN&gl=IN&ceid=IN:en',
+            'google_news_earnings': 'https://news.google.com/rss/search?q=earnings+results+India+NSE&hl=en-IN&gl=IN&ceid=IN:en',
+        }
+
+        # Source credibility weights
+        self.source_weights = {
+            'moneycontrol_market': 1.0,
+            'moneycontrol_stocks': 1.0,
+            'etmarkets': 1.0,
+            'etmarkets_news': 0.9,
+            'business_standard': 0.9,
+            'livemint': 0.9,
+            'nse_announcements': 1.2,  # Official announcements - highest weight
+            'google_news_market': 0.7,
+            'google_news_stocks': 0.7,
+            'google_news_earnings': 0.8,
         }
 
     def _init_finbert(self):
         """Initialize FinBERT model for financial sentiment analysis."""
+        if not TRANSFORMERS_AVAILABLE:
+            logger.warning("Transformers not available, skipping FinBERT")
+            return
+
         try:
             model_name = "ProsusAI/finbert"
             self.tokenizer = AutoTokenizer.from_pretrained(model_name)
@@ -121,18 +153,52 @@ class NewsFetcher:
             return []
 
     def fetch_nse_announcements(self) -> List[Dict]:
-        """Fetch NSE corporate announcements."""
-        # NSE API requires headers - simplified version
+        """Fetch NSE corporate announcements from official API."""
+        try:
+            url = 'https://www.nseindia.com/api/corporate-announcements'
+            params = {'index': 'equities', 'from_date': (datetime.now() - timedelta(days=7)).strftime('%d-%m-%Y'),
+                      'to_date': datetime.now().strftime('%d-%m-%Y')}
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                'Accept': 'application/json',
+                'Referer': 'https://www.nseindia.com/',
+            }
+            # First get cookies
+            self.session.get('https://www.nseindia.com', headers=headers, timeout=10)
+            response = self.session.get(url, params=params, headers=headers, timeout=15)
+            if response.status_code == 200:
+                data = response.json()
+                return self._parse_nse_announcements(data)
+        except Exception as e:
+            logger.warning(f"NSE announcements fetch failed: {e}")
         return []
 
+    def _parse_nse_announcements(self, data: Dict) -> List[Dict]:
+        """Parse NSE corporate announcements JSON."""
+        entries = []
+        if 'data' in data:
+            for item in data['data']:
+                entries.append({
+                    'source': 'nse_announcements',
+                    'title': item.get('subject', ''),
+                    'summary': item.get('desc', item.get('description', '')),
+                    'link': f"https://www.nseindia.com{item.get('attachment', '')}",
+                    'published': item.get('sm_date', item.get('date', '')),
+                    'symbol': item.get('symbol', ''),
+                    'announcement_type': item.get('ann_type', ''),
+                })
+        return entries
+
     def fetch_all_sources(self) -> List[Dict]:
-        """Fetch from all configured RSS sources."""
+        """Fetch from all configured RSS sources including NSE announcements."""
         all_entries = []
         for source, url in self.rss_feeds.items():
-            if source != 'nse_announcements':
+            if source == 'nse_announcements':
+                entries = self.fetch_nse_announcements()
+            else:
                 entries = self.fetch_rss(url, source)
-                all_entries.extend(entries)
-                logger.info(f"Fetched {len(entries)} entries from {source}")
+            all_entries.extend(entries)
+            logger.info(f"Fetched {len(entries)} entries from {source}")
         return all_entries
 
     def extract_symbols(self, text: str, known_symbols: List[str]) -> List[str]:
@@ -277,32 +343,65 @@ class NewsFetcher:
         return pd.DataFrame(processed)
 
     def get_symbol_sentiment(self, symbol: str, hours: int = 24) -> Dict:
-        """Get aggregated sentiment for a specific symbol."""
+        """Get aggregated sentiment for a specific symbol with source credibility weighting."""
         df = self.get_cached_news(hours=hours)
         if df.empty:
-            return {'score': 0.0, 'label': 'neutral', 'count': 0}
+            return {'score': 0.0, 'label': 'neutral', 'count': 0, 'weighted_score': 0.0}
 
         # Filter for symbol
         sym_news = df[df['symbols'].str.contains(symbol, na=False)]
         if sym_news.empty:
-            return {'score': 0.0, 'label': 'neutral', 'count': 0}
+            return {'score': 0.0, 'label': 'neutral', 'count': 0, 'weighted_score': 0.0}
 
+        # Apply source credibility weighting
+        weighted_scores = []
+        for _, row in sym_news.iterrows():
+            weight = self.source_weights.get(row['source'], 1.0)
+            weighted_scores.append(row['sentiment_score'] * weight)
+
+        total_weight = sum(self.source_weights.get(row['source'], 1.0) for _, row in sym_news.iterrows())
+        weighted_avg = sum(weighted_scores) / total_weight if total_weight > 0 else 0.0
+
+        # Also compute simple average for reference
         avg_score = sym_news['sentiment_score'].mean()
-        if avg_score > 0.1:
+
+        if weighted_avg > 0.1:
             label = 'positive'
-        elif avg_score < -0.1:
+        elif weighted_avg < -0.1:
             label = 'negative'
         else:
             label = 'neutral'
 
         return {
             'score': float(avg_score),
+            'weighted_score': float(weighted_avg),
             'label': label,
             'count': len(sym_news),
             'positive': len(sym_news[sym_news['sentiment_label'] == 'positive']),
             'negative': len(sym_news[sym_news['sentiment_label'] == 'negative']),
-            'neutral': len(sym_news[sym_news['sentiment_label'] == 'neutral'])
+            'neutral': len(sym_news[sym_news['sentiment_label'] == 'neutral']),
+            'source_breakdown': sym_news['source'].value_counts().to_dict()
         }
+
+    def get_news_impact_score(self, symbol: str, hours: int = 24) -> float:
+        """
+        Get news impact score for scoring integration.
+        Returns value between -0.5 and +0.5 for scoring factor.
+        """
+        sentiment = self.get_symbol_sentiment(symbol, hours)
+        weighted = sentiment.get('weighted_score', 0.0)
+
+        # Scale to -0.5 to +0.5 range for scoring factor
+        # Also consider news volume (more news = higher confidence)
+        count = sentiment.get('count', 0)
+        volume_factor = min(count / 10.0, 1.0)  # Cap at 10 articles
+
+        impact = weighted * volume_factor * 0.5  # Max impact ±0.5
+        return max(-0.5, min(0.5, impact))
+
+    def get_sector_sentiment(self, sector: str, hours: int = 24) -> Dict:
+        """Get sentiment for sector (placeholder - would need sector mapping)."""
+        return {'score': 0.0, 'label': 'neutral', 'count': 0}
 
     def get_sector_sentiment(self, sector: str, hours: int = 24) -> Dict:
         """Get sentiment for sector (placeholder - would need sector mapping)."""

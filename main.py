@@ -159,7 +159,20 @@ def cmd_papertrade(args):
 
     # Initialize engine
     fetcher = create_fetcher(args.config)
-    engine = PaperTradingEngine(config, fetcher)
+
+    # Simple CLI approval callback
+    def cli_approval(signal, order, price):
+        print(f"\n⚠️  APPROVAL REQUIRED")
+        print(f"  Symbol: {signal.symbol}")
+        print(f"  Strategy: {signal.strategy}")
+        print(f"  Entry: ₹{signal.entry_price:.2f} | SL: ₹{signal.stop_price:.2f}")
+        print(f"  Targets: {[f'₹{t:.2f}' for t in signal.targets]}")
+        print(f"  Size: {signal.position_size} shares | Risk: {signal.risk_pct:.2%}")
+        response = input("  Approve trade? (y/n): ").strip().lower()
+        return response == 'y'
+
+    approval_callback = cli_approval if args.require_approval else None
+    engine = PaperTradingEngine(config, fetcher, require_approval=args.require_approval, approval_callback=approval_callback)
     engine._load_state()
 
     # Load strategies
@@ -505,6 +518,7 @@ def main():
     pt = subparsers.add_parser('papertrade', help='Run paper trading')
     pt.add_argument('--once', action='store_true', help='Run single cycle and exit')
     pt.add_argument('--daemon', action='store_true', help='Run as daemon (not implemented)')
+    pt.add_argument('--require-approval', action='store_true', help='Enable human-in-the-loop approval gate')
 
     # Dashboard
     subparsers.add_parser('dashboard', help='Launch Streamlit dashboard')

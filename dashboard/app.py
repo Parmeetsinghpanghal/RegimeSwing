@@ -33,11 +33,14 @@ sys.path.insert(0, str(ROOT_DIR))
 
 # Import after path setup
 from data.fetcher import create_fetcher, DataFetcher
+from data.institutional import create_institutional_tracker
 from indicators.technical import add_all_indicators, ensure_multiindex
 from indicators.regime import RegimeDetector
 from indicators.targets import TargetCalculator
+from indicators.smc import add_smc_to_dataframe, get_smc_confluence
 from strategies.swing import run_all_strategies, get_all_strategies
 from strategies.scoring import create_scorer, score_and_rank, SwingScore
+from papertrade.engine import PaperTradingEngine, Order, OrderSide, OrderStatus
 
 st.set_page_config(
     page_title="Swing Toolkit Dashboard",
@@ -84,6 +87,28 @@ st.markdown("""
     .stDataFrame td, .stDataFrame th {
         color: inherit !important;
     }
+    /* Approval modal */
+    .approval-modal {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        background: white;
+        padding: 2rem;
+        border-radius: 12px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+        z-index: 1000;
+        min-width: 400px;
+        max-width: 600px;
+    }
+    .approval-modal-overlay {
+        position: fixed;
+        top: 0; left: 0; right: 0; bottom: 0;
+        background: rgba(0,0,0,0.5);
+        z-index: 999;
+    }
+    .approval-btn-approve { background: #00cc88; color: white; border: none; padding: 0.75rem 1.5rem; border-radius: 6px; cursor: pointer; }
+    .approval-btn-reject { background: #ff4444; color: white; border: none; padding: 0.75rem 1.5rem; border-radius: 6px; cursor: pointer; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -886,7 +911,10 @@ def render_dashboard_page(params):
                     }
                     break
 
-        tab1, tab2, tab3, tab4 = st.tabs(["📊 TradingView Chart", "📈 Options Payoff", "📋 Signal Details", "📊 QuantStats Tearsheet"])
+        tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    "📊 TradingView Chart", "📈 Options Payoff", "📋 Signal Details",
+    "📊 QuantStats Tearsheet", "🧠 SMC Analysis", "🏦 Institutional Flow"
+])
 
         with tab1:
             col1, col2 = st.columns([3, 1])
@@ -998,6 +1026,114 @@ def render_dashboard_page(params):
                     except Exception as e:
                         st.error(f"Error generating tearsheet: {e}")
                         st.info("Ensure QuantStats is installed: `pip install quantstats`")
+
+        with tab5:
+            st.subheader("🧠 Smart Money Concepts Analysis")
+            if isinstance(df.index, pd.MultiIndex):
+                sym_df = df.xs(chart_symbol, level='Symbol')
+            else:
+                sym_df = df
+
+            if not sym_df.empty:
+                # Add SMC data if not present
+                smc_cols = [c for c in sym_df.columns if c.startswith('SMC_')]
+                if not smc_cols:
+                    with st.spinner("Computing SMC levels..."):
+                        smc_config = config.get('smc', {})
+                        sym_df = add_smc_to_dataframe(sym_df.to_frame().T if not isinstance(sym_df, pd.DataFrame) else sym_df, smc_config)
+                        if isinstance(sym_df.index, pd.MultiIndex):
+                            sym_df = sym_df.xs(chart_symbol, level='Symbol')
+
+                # Confluence at current price
+                current_price = sym_df['Close'].iloc[-1]
+                confluence = get_smc_confluence(sym_df, current_price, smc_config.get('confluence_tolerance_pct', 0.005))
+
+                # Display confluence score
+                col1, col2, col3, col4 = st.columns(4)
+                with col1:
+                    st.metric("SMC Confluence Score", f"{confluence['total_score']:.0%}")
+                with col2:
+                    st.metric("BoS Confluence", "✅" if confluence['bos_confluence'] else "❌")
+                with col3:
+                    st.metric("Order Block", "✅" if confluence['ob_confluence'] else "❌")
+                with col4:
+                    st.metric("FVG / Sweep", "✅" if confluence['fvg_confluence'] or confluence['sweep_confluence'] else "❌")
+
+                # SMC Levels Table
+                st.markdown("### SMC Levels Near Current Price")
+                smc_levels = []
+                for smc_type in ['bos', 'order_blocks', 'fvg', 'liquidity_sweeps']:
+                    high_col = f'SMC_{smc_type.upper()}_High'
+                    low_col = f'SMC_{smc_type.upper()}_Low'
+                    str_col = f'SMC_{smc_type.upper()}_Strength'
+                    dist_col = f'SMC_{smc_type.upper()}_Dist_Pct'
+                    if all(c in sym_df.columns for c in [high_col, low_col, str_col, dist_col]):
+                        latest = sym_df.iloc[-1]
+                        if not pd.isna(latest[high_col]):
+                            smc_levels.append({
+                                'Type': smc_type.replace('_', ' ').title(),
+                                'High': f"₹{latest[high_col]:.2f}",
+                                'Low': f"₹{latest[low_col]:.2f}",
+                                'Strength': f"{latest[str_col]:.0%}",
+                                'Dist %': f"{latest[dist_col]:+.2f}%"
+                            })
+
+                if smc_levels:
+                    st.dataframe(pd.DataFrame(smc_levels), width='stretch', hide_index=True)
+                else:
+                    st.info("No SMC levels detected near current price")
+
+                # Confluence details
+                if confluence['levels']:
+                    st.markdown("### Confluence Details")
+                    for level in confluence['levels']:
+                        st.write(f"• {level}")
+
+        with tab6:
+            st.subheader("🏦 Institutional Flow Analysis")
+            tracker = create_institutional_tracker(config)
+
+            col1, col2 = st.columns([2, 1])
+            with col1:
+                st.markdown("#### Market-Wide FII/DII Flow")
+                breadth = tracker.get_market_breadth_institutional()
+                if breadth:
+                    m1, m2, m3, m4 = st.columns(4)
+                    with m1:
+                        st.metric("FII Net (20D)", f"₹{breadth['fii_net_total']:,.0f} Cr")
+                    with m2:
+                        st.metric("DII Net (20D)", f"₹{breadth['dii_net_total']:,.0f} Cr")
+                    with m3:
+                        st.metric("FII +Days", f"{breadth['fii_positive_days']}/{breadth.get('fii_positive_days', 0) + breadth.get('fii_negative_days', 0)}")
+                    with m4:
+                        st.metric("DII +Days", f"{breadth['dii_positive_days']}/{breadth.get('dii_positive_days', 0) + breadth.get('dii_negative_days', 0)}")
+
+            with col2:
+                st.markdown("#### Symbol Conviction")
+                conviction = tracker.get_institutional_conviction(chart_symbol)
+                st.metric("Conviction Score", f"{conviction['score']}/100")
+                st.metric("Signal", conviction['signal'].replace('_', ' ').title())
+                st.metric("FII Trend", conviction['fii_trend'].replace('_', ' ').title())
+                st.metric("DII Trend", conviction['dii_trend'].replace('_', ' ').title())
+                st.metric("Bulk Deals", conviction['bulk_deals_signal'].title())
+
+            # FII/DII Chart
+            st.markdown("#### FII/DII Daily Flow (Last 30 Days)")
+            fii_dii = tracker.fetch_fii_dii_daily(30)
+            if not fii_dii.empty:
+                fig = go.Figure()
+                fig.add_trace(go.Bar(x=fii_dii['date'], y=fii_dii['fii_net'], name='FII Net', marker_color='#2196f3'))
+                fig.add_trace(go.Bar(x=fii_dii['date'], y=fii_dii['dii_net'], name='DII Net', marker_color='#ff9800'))
+                fig.update_layout(height=300, template='plotly_white', barmode='group', title='FII vs DII Net Flow (₹ Cr)')
+                st.plotly_chart(fig, width='stretch')
+
+            # Bulk Deals
+            st.markdown("#### Recent Bulk Deals")
+            bulk = tracker.fetch_bulk_deals(days=10)
+            if not bulk.empty:
+                st.dataframe(bulk[['date', 'symbol', 'client_name', 'deal_type', 'quantity', 'price', 'value']].head(20), width='stretch', hide_index=True)
+            else:
+                st.info("No recent bulk deals data available")
 
 
 def render_scoring_page(params):

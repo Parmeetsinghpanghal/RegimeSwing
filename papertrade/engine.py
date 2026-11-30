@@ -393,13 +393,25 @@ class PaperTradingEngine:
     """
     Main paper trading engine.
     Handles signal processing, order management, portfolio tracking.
+    Supports optional human-in-the-loop approval gate.
     """
 
-    def __init__(self, config: dict, data_fetcher=None):
+    def __init__(
+        self,
+        config: dict,
+        data_fetcher=None,
+        require_approval: bool = False,
+        approval_callback: callable = None
+    ):
         self.config = config
         self.data_fetcher = data_fetcher
         self.fill_model = FillModel(config)
         self.risk_guards = RiskGuards(config)
+
+        # Approval gate settings
+        self.require_approval = require_approval or config.get('paper_trading', {}).get('require_approval', False)
+        self.approval_callback = approval_callback
+        self.pending_approvals: Dict[str, Any] = {}  # order_id -> signal
 
         # Portfolio
         initial_cash = config.get('capital', {}).get('initial', 500000)
@@ -605,9 +617,36 @@ class PaperTradingEngine:
                 slippage
             ])
 
+    def _request_approval(self, signal: Any, order: Order, current_price: float) -> bool:
+        """
+        Request human approval for trade execution.
+
+        Args:
+            signal: Original signal object
+            order: Order to be executed
+            current_price: Current market price
+
+        Returns:
+            True if approved, False if rejected
+        """
+        if not self.require_approval:
+            return True
+
+        if self.approval_callback:
+            # Use custom callback (e.g., Streamlit modal, CLI prompt)
+            try:
+                return self.approval_callback(signal, order, current_price)
+            except Exception as e:
+                logger.error(f"Approval callback failed: {e}")
+                return False
+
+        # Default: auto-approve with warning
+        logger.warning(f"Approval required but no callback provided - auto-approving {signal.symbol}")
+        return True
+
     def process_signals(self, signals: List, current_prices: Dict[str, float]) -> List[Order]:
         """
-        Process entry signals through risk guards and create orders.
+        Process entry signals through risk guards, approval gate, and create orders.
 
         Args:
             signals: List of Signal objects from strategies
@@ -637,7 +676,7 @@ class PaperTradingEngine:
                 logger.info(f"Risk guard adjusted {symbol} qty: {signal.position_size} -> {adj_qty}")
                 signal.position_size = adj_qty
 
-            # Create market order
+            # Create market order (pending approval)
             order = Order(
                 order_id=str(uuid.uuid4())[:8],
                 symbol=symbol,
@@ -645,6 +684,7 @@ class PaperTradingEngine:
                 order_type=OrderType.MARKET,
                 quantity=signal.position_size,
                 strategy=signal.strategy,
+                status=OrderStatus.PENDING,
                 metadata={
                     'stop_price': signal.stop_price,
                     'targets': signal.targets,
@@ -653,8 +693,17 @@ class PaperTradingEngine:
                 }
             )
 
-            # Simulate fill
+            # Approval gate
             price = current_prices[symbol]
+            if not self._request_approval(signal, order, price):
+                logger.info(f"Trade rejected by approval gate: {symbol}")
+                order.status = OrderStatus.REJECTED
+                order.metadata['rejection_reason'] = 'approval_denied'
+                self.portfolio.orders[order.order_id] = order
+                self._save_state()
+                continue
+
+            # Simulate fill
             is_option = 'option' in signal.strategy.lower() if hasattr(signal, 'strategy') else False
 
             fill_price, fill_qty = self.fill_model.simulate_market_order(
@@ -663,6 +712,10 @@ class PaperTradingEngine:
 
             if fill_qty == 0:
                 logger.warning(f"Fill failed for {symbol}")
+                order.status = OrderStatus.REJECTED
+                order.metadata['rejection_reason'] = 'fill_failed'
+                self.portfolio.orders[order.order_id] = order
+                self._save_state()
                 continue
 
             # Execute fill

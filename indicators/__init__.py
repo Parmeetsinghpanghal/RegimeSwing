@@ -65,6 +65,19 @@ from .patterns import (
     calculate_pattern_statistics
 )
 
+from .smc import (
+    SMCType,
+    SMCLevel,
+    TrendDirection,
+    detect_bos,
+    detect_order_blocks,
+    detect_fvg,
+    detect_liquidity_sweeps,
+    detect_all_smc,
+    add_smc_to_dataframe,
+    get_smc_confluence
+)
+
 from .multitf import (
     TFState,
     ConfluenceResult,
@@ -115,6 +128,11 @@ __all__ = [
     'CandlestickPattern', 'PatternDirection',
     'detect_all_patterns', 'add_patterns_to_dataframe',
     'get_latest_patterns', 'calculate_pattern_statistics',
+
+    # Smart Money Concepts
+    'SMCType', 'SMCLevel', 'TrendDirection',
+    'detect_bos', 'detect_order_blocks', 'detect_fvg', 'detect_liquidity_sweeps',
+    'detect_all_smc', 'add_smc_to_dataframe', 'get_smc_confluence',
 
     # Multi-timeframe
     'TFState', 'ConfluenceResult', 'Timeframe', 'TrendDirection',

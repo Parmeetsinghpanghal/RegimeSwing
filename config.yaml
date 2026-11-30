@@ -208,12 +208,25 @@ news:
     - "moneycontrol_rss"
     - "etmarkets_rss"
     - "nse_announcements"
+    - "google_news"
   sentiment_model: "finbert"      # Local FinBERT (no API key)
   cache_hours: 4
   earnings_buffer_days: 2        # Avoid entries ±2 days around earnings
   high_uncertainty_threshold: -0.3  # Reduce size if sentiment < -0.3
   avoid_threshold: -0.5          # Avoid entry if sentiment < -0.5
   sector_sentiment_weight: 0.3
+  google_news_enabled: true      # Enable Google News RSS
+  source_weights:
+    moneycontrol_market: 1.0
+    moneycontrol_stocks: 1.0
+    etmarkets: 1.0
+    etmarkets_news: 0.9
+    business_standard: 0.9
+    livemint: 0.9
+    nse_announcements: 1.2
+    google_news_market: 0.7
+    google_news_stocks: 0.7
+    google_news_earnings: 0.8
 
 # ============================================================
 # TECHNICAL INDICATORS (All computed via pandas-ta)
@@ -252,6 +265,21 @@ indicators:
   # Options-specific
   iv_rank_lookback: 252
   iv_percentile_lookback: 252
+
+# ============================================================
+# SCORING WEIGHTS (Extended)
+# ============================================================
+scoring_weights:
+  trend_alignment: 0.20
+  momentum: 0.15
+  volume_surge: 0.10
+  volatility: 0.10
+  structure: 0.10
+  regime_alignment: 0.10
+  smc_confluence: 0.10
+  institutional_flow: 0.05
+  fundamental_quality: 0.05
+  news_sentiment: 0.05
 
 # ============================================================
 # BACKTEST SETTINGS
@@ -302,6 +330,7 @@ paper_trading:
   telegram_alerts: false
   telegram_bot_token: ""
   telegram_chat_id: ""
+  require_approval: false       # Human-in-the-loop approval gate
 
 # ============================================================
 # BROKER SETTINGS (Zerodha Kite Connect)
@@ -436,6 +465,40 @@ patterns:
   pattern_lookback: 5       # Bars to look back for recent patterns
   forward_bars: 10          # Bars forward for statistics
   top_patterns: 15          # Number of top patterns to track
+
+# ============================================================
+# SMART MONEY CONCEPTS (SMC) SETTINGS
+# ============================================================
+smc:
+  enabled: true
+  swing_lookback: 5         # Bars for swing point detection
+  min_fvg_size: 0.001       # Minimum FVG gap as % of price (0.1%)
+  equal_threshold_pct: 0.002  # Threshold for equal highs/lows (0.2%)
+  liquidity_lookback: 20    # Bars to look back for liquidity levels
+  min_ob_body_pct: 0.3      # Minimum candle body % for order blocks
+  confluence_tolerance_pct: 0.005  # Price tolerance for confluence checks (0.5%)
+
+# ============================================================
+# INSTITUTIONAL TRACKER SETTINGS
+# ============================================================
+institutional:
+  enabled: true
+  ttl_hours: 24             # Cache TTL for FII/DII data
+  fii_strong_buy_threshold: 500   # Cr net buy for strong signal
+  fii_buy_threshold: 100          # Cr net buy for buy signal
+  dii_strong_buy_threshold: 300
+  dii_buy_threshold: 50
+  bulk_deal_buy_sell_ratio: 1.5   # Buy/sell value ratio for signal
+
+# ============================================================
+# FUNDAMENTAL ANALYST SETTINGS
+# ============================================================
+fundamental:
+  enabled: true
+  cache_days: 7             # Cache TTL for fundamental data
+  piotroski_min_score: 5    # Minimum Piotroski for quality filter
+  beneish_max_score: -2.22  # Maximum Beneish (lower is better)
+  quality_min_score: 50     # Minimum composite quality score
 
 # ============================================================
 # MULTI-TIMEFRAME CONFLUENCE SETTINGS

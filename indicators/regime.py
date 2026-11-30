@@ -6,7 +6,7 @@ Used to adjust strategy allocation and position sizing.
 import pandas as pd
 import numpy as np
 from typing import Dict, List, Optional, Tuple, Literal
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import logging
 
@@ -27,6 +27,9 @@ class RegimeState:
     ema_alignment: str         # 'bullish', 'bearish', 'mixed'
     breadth: float             # % stocks above EMA50
     timestamp: pd.Timestamp
+    # Pre-session regime (known at yesterday's close, for zero-lookahead backtests)
+    regime_at_open: Optional[RegimeType] = field(default=None, repr=False)
+    confidence_at_open: float = field(default=0.0, repr=False)
 
 
 class RegimeDetector:
@@ -53,12 +56,13 @@ class RegimeDetector:
             'volatile': 0.5
         })
 
-    def detect_nifty_regime(self, nifty_df: pd.DataFrame) -> RegimeState:
+    def detect_nifty_regime(self, nifty_df: pd.DataFrame, pre_session: bool = False) -> RegimeState:
         """
         Detect regime from Nifty 50 data.
 
         Args:
             nifty_df: DataFrame with OHLCV and indicators for Nifty 50
+            pre_session: If True, use only data known at yesterday's close (shift by 1 bar)
 
         Returns:
             RegimeState object
@@ -75,10 +79,25 @@ class RegimeDetector:
                 timestamp=pd.Timestamp.now()
             )
 
+        # Pre-session: shift data by 1 to use only yesterday's close data (zero lookahead)
+        if pre_session:
+            nifty_df = nifty_df.shift(1).dropna()
+            if len(nifty_df) < 50:
+                return RegimeState(
+                    regime='unknown',
+                    confidence=0.0,
+                    nifty_trend='unknown',
+                    vix_level=0,
+                    adx_value=0,
+                    ema_alignment='unknown',
+                    breadth=0,
+                    timestamp=pd.Timestamp.now()
+                )
+
         latest = nifty_df.iloc[-1]
         close = latest['Close']
 
-        # Get indicators
+        # Get indicators (current bar)
         ema20 = latest.get('EMA_20', close)
         ema50 = latest.get('EMA_50', close)
         ema200 = latest.get('EMA_200', close)
@@ -161,7 +180,131 @@ class RegimeDetector:
             adx_value=adx,
             ema_alignment=ema_alignment,
             breadth=breadth,
-            timestamp=pd.Timestamp.now()
+            timestamp=nifty_df.index[-1] if hasattr(nifty_df.index, '__getitem__') else pd.Timestamp.now()
+        )
+
+    def detect_nifty_regime_pre_session(self, nifty_df: pd.DataFrame) -> RegimeState:
+        """
+        Detect regime using ONLY data known at yesterday's close (pre-session).
+        Shifts all indicators by 1 bar to eliminate lookahead bias.
+
+        This is the regime that would be available at market open today,
+        before any current-session price action.
+
+        Args:
+            nifty_df: DataFrame with OHLCV and indicators for Nifty 50
+
+        Returns:
+            RegimeState object with regime_at_open and confidence_at_open populated
+        """
+        if nifty_df.empty or len(nifty_df) < 51:  # Need 50 + 1 for shift
+            return RegimeState(
+                regime='unknown',
+                confidence=0.0,
+                nifty_trend='unknown',
+                vix_level=0,
+                adx_value=0,
+                ema_alignment='unknown',
+                breadth=0,
+                timestamp=pd.Timestamp.now(),
+                regime_at_open='unknown',
+                confidence_at_open=0.0
+            )
+
+        # Shift all data by 1 bar - use only yesterday's close and earlier
+        # The "latest" bar for pre-session is the PREVIOUS bar (yesterday's close)
+        latest = nifty_df.iloc[-2]  # Yesterday's close
+        close = latest['Close']
+
+        # Get indicators from yesterday (shifted by 1)
+        ema20 = latest.get('EMA_20', close)
+        ema50 = latest.get('EMA_50', close)
+        ema200 = latest.get('EMA_200', close)
+        adx = latest.get('ADX_14', 0)
+        atr = latest.get('ATR_14', 0)
+        atr_pct = atr / close if close > 0 else 0
+
+        # VIX (if available, else estimate from ATR) - from yesterday
+        vix = latest.get('VIX', atr_pct * 100 * np.sqrt(252))
+
+        # EMA alignment (based on yesterday's data)
+        ema_alignment = 'mixed'
+        if close > ema50 > ema200:
+            ema_alignment = 'bullish'
+        elif close < ema50 < ema200:
+            ema_alignment = 'bearish'
+
+        # Trend direction (based on yesterday's data)
+        nifty_trend = 'flat'
+        if close > ema50 and ema50 > ema200:
+            nifty_trend = 'up'
+        elif close < ema50 and ema50 < ema200:
+            nifty_trend = 'down'
+
+        # Regime scoring (using yesterday's data only)
+        scores = {
+            'bull': 0.0,
+            'bear': 0.0,
+            'sideways': 0.0,
+            'volatile': 0.0
+        }
+
+        # Bull conditions
+        if ema_alignment == 'bullish':
+            scores['bull'] += 0.4
+        if adx > 20:
+            scores['bull'] += 0.3
+        if nifty_trend == 'up':
+            scores['bull'] += 0.3
+
+        # Bear conditions
+        if ema_alignment == 'bearish':
+            scores['bear'] += 0.4
+        if adx > 20:
+            scores['bear'] += 0.3
+        if nifty_trend == 'down':
+            scores['bear'] += 0.3
+
+        # Sideways conditions
+        if ema_alignment == 'mixed':
+            scores['sideways'] += 0.3
+        if adx < 20:
+            scores['sideways'] += 0.3
+        if abs(ema50 - ema200) / ema200 < 0.03:
+            scores['sideways'] += 0.4
+
+        # Volatile conditions
+        if atr_pct > 0.02:
+            scores['volatile'] += 0.5
+        if adx > 30:
+            scores['volatile'] += 0.5
+
+        # Determine regime
+        regime = max(scores, key=scores.get)
+        confidence = scores[regime]
+
+        # Override: Volatile trumps others if extreme
+        if scores['volatile'] > 0.7:
+            regime = 'volatile'
+            confidence = scores['volatile']
+
+        # Breadth (simplified)
+        breadth = 0.5
+
+        # Current (live) regime for reference
+        current_regime = self.detect_nifty_regime(nifty_df)
+
+        return RegimeState(
+            regime=current_regime.regime,           # Current live regime
+            confidence=current_regime.confidence,   # Current live confidence
+            nifty_trend=current_regime.nifty_trend,
+            vix_level=current_regime.vix_level,
+            adx_value=current_regime.adx_value,
+            ema_alignment=current_regime.ema_alignment,
+            breadth=breadth,
+            timestamp=nifty_df.index[-1] if hasattr(nifty_df.index, '__getitem__') else pd.Timestamp.now(),
+            regime_at_open=regime,                  # Pre-session regime (yesterday's close)
+            confidence_at_open=confidence           # Pre-session confidence
         )
 
     def detect_sector_regime(self, sector_df: pd.DataFrame, nifty_df: pd.DataFrame) -> Dict[str, str]:
@@ -201,6 +344,7 @@ class RegimeDetector:
     def should_trade_swing(self, regime: RegimeState, strategy: str) -> Tuple[bool, str]:
         """
         Determine if swing strategy should trade in current regime.
+        Uses pre-session regime (regime_at_open) for zero-lookahead decisions.
 
         Args:
             regime: Current regime state
@@ -209,7 +353,8 @@ class RegimeDetector:
         Returns:
             (should_trade, reason)
         """
-        r = regime.regime
+        # Use pre-session regime for trading decisions (zero lookahead)
+        r = regime.regime_at_open if regime.regime_at_open else regime.regime
 
         if strategy == 'trend_pullback':
             if r == 'bull':
@@ -236,7 +381,7 @@ class RegimeDetector:
         elif strategy == 'mean_reversion_bb':
             if r == 'sideways':
                 return True, "Mean reversion works in ranging markets"
-            elif r == 'bull' and 20 < 20:  # adx < 20
+            elif r == 'bull' and regime.adx_value < 20:
                 return True, "Bull but low ADX - ranging within trend"
             elif r == 'volatile':
                 return False, "Volatile - bands expand, false signals"
@@ -249,11 +394,13 @@ class RegimeDetector:
     def should_sell_options(self, regime: RegimeState) -> Tuple[bool, str, Dict]:
         """
         Determine options selling parameters for regime.
+        Uses pre-session regime for zero-lookahead decisions.
 
         Returns:
             (should_sell, reason, params_dict)
         """
-        r = regime.regime
+        # Use pre-session regime for trading decisions
+        r = regime.regime_at_open if regime.regime_at_open else regime.regime
         params = {
             'iv_rank_min': 50,
             'delta_target': 0.25,
@@ -281,8 +428,9 @@ class RegimeDetector:
         return False, "Unknown regime", params
 
     def get_size_multiplier(self, regime: RegimeState) -> float:
-        """Get position size multiplier for regime."""
-        return self.size_mult.get(regime.regime, 0.5)
+        """Get position size multiplier for regime (uses pre-session regime)."""
+        r = regime.regime_at_open if regime.regime_at_open else regime.regime
+        return self.size_mult.get(r, 0.5)
 
     def get_regime_summary(self, regime: RegimeState) -> str:
         """Get human-readable regime summary."""
@@ -294,9 +442,15 @@ class RegimeDetector:
             'unknown': '⚪'
         }
         icon = icons.get(regime.regime, '⚪')
+        icon_open = icons.get(regime.regime_at_open, '⚪') if regime.regime_at_open else '⚪'
+
+        pre_session_info = ""
+        if regime.regime_at_open:
+            pre_session_info = f"\n   Pre-Session: {icon_open} {regime.regime_at_open.upper()} (confidence: {regime.confidence_at_open:.0%})"
 
         return (
-            f"{icon} Regime: {regime.regime.upper()} (confidence: {regime.confidence:.0%})\n"
+            f"{icon} Regime: {regime.regime.upper()} (confidence: {regime.confidence:.0%})"
+            f"{pre_session_info}\n"
             f"   Nifty Trend: {regime.nifty_trend} | EMA: {regime.ema_alignment}\n"
             f"   ADX: {regime.adx_value:.1f} | VIX: {regime.vix_level:.1f} | Breadth: {regime.breadth:.0%}"
         )
@@ -311,25 +465,35 @@ def analyze_historical_regimes(
     detector: 'RegimeDetector'
 ) -> pd.DataFrame:
     """
-    Analyze regime over historical period.
+    Analyze regime over historical period using PRE-SESSION regime
+    (zero lookahead bias - each day's regime is based on prior day's close).
 
     Returns:
-        DataFrame with regime for each date
+        DataFrame with regime for each date (regime known at that day's open)
     """
     regimes = []
     window = 50  # Need 50 bars for indicators
 
     for i in range(window, len(nifty_df)):
+        # Use data up to and including day i (which represents yesterday's close for day i+1)
+        # This simulates: at the open of day i, what regime did we know?
         subset = nifty_df.iloc[i-window:i+1]
-        regime = detector.detect_nifty_regime(subset)
+
+        # Detect pre-session regime (shifts by 1 internally)
+        regime = detector.detect_nifty_regime_pre_session(subset)
+
+        # The regime_at_open corresponds to the regime known at the open of the NEXT day
+        # But we assign it to the current day's date for backtest alignment
         regimes.append({
             'date': subset.index[-1],
-            'regime': regime.regime,
+            'regime': regime.regime,              # Current/live regime (for reference)
             'confidence': regime.confidence,
             'nifty_trend': regime.nifty_trend,
             'adx': regime.adx_value,
             'vix': regime.vix_level,
-            'ema_alignment': regime.ema_alignment
+            'ema_alignment': regime.ema_alignment,
+            'regime_at_open': regime.regime_at_open,        # Pre-session regime (for backtest)
+            'confidence_at_open': regime.confidence_at_open
         })
 
     return pd.DataFrame(regimes).set_index('date')
@@ -341,18 +505,25 @@ def regime_performance_attribution(
 ) -> pd.DataFrame:
     """
     Attribute trade performance to market regimes.
+    Uses pre-session regime (regime_at_open) for zero-lookahead attribution.
 
     Args:
         trades_df: DataFrame with trades (entry_date, exit_date, pnl)
-        regimes_df: DataFrame with regime per date
+        regimes_df: DataFrame with regime per date (must have 'regime_at_open' column)
 
     Returns:
         Performance by regime
     """
-    # Merge trades with entry regime
+    # Merge trades with entry regime (use pre-session regime for zero lookahead)
     trades_df = trades_df.copy()
+
+    if 'regime_at_open' in regimes_df.columns:
+        regime_col = 'regime_at_open'
+    else:
+        regime_col = 'regime'
+
     trades_df['entry_regime'] = trades_df['entry_date'].map(
-        regimes_df['regime']
+        regimes_df[regime_col]
     )
 
     perf = trades_df.groupby('entry_regime').agg(
@@ -384,15 +555,27 @@ if __name__ == "__main__":
     # Detect regime
     detector = RegimeDetector({})
     regime = detector.detect_nifty_regime(nifty)
+    pre_session = detector.detect_nifty_regime_pre_session(nifty)
 
+    print("=== CURRENT REGIME ===")
     print(detector.get_regime_summary(regime))
+    print()
+    print("=== PRE-SESSION REGIME (Known at yesterday's close) ===")
+    print(f"  Regime at open: {pre_session.regime_at_open}")
+    print(f"  Confidence: {pre_session.confidence_at_open:.0%}")
 
-    # Test strategy decisions
+    print()
+    print("=== STRATEGY DECISIONS (using pre-session regime) ===")
     for strat in ['trend_pullback', 'breakout_volume', 'mean_reversion_bb']:
-        should, reason = detector.should_trade_swing(regime, strat)
+        should, reason = detector.should_trade_swing(pre_session, strat)
         print(f"  {strat}: {'✅' if should else '❌'} {reason}")
 
     # Options
-    should, reason, params = detector.should_sell_options(regime)
+    should, reason, params = detector.should_sell_options(pre_session)
     print(f"\n  Options Selling: {'✅' if should else '❌'} {reason}")
     print(f"  Params: {params}")
+
+    # Test historical analysis
+    print("\n=== HISTORICAL REGIME ANALYSIS (last 20 days) ===")
+    hist = analyze_historical_regimes(nifty, detector)
+    print(hist[['regime_at_open', 'confidence_at_open']].tail(20))
