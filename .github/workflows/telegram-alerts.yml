@@ -1,0 +1,107 @@
+name: Daily Swing Alerts (3:45 PM IST)
+
+on:
+  schedule:
+    # 3:45 PM IST = 10:15 UTC (IST is UTC+5:30)
+    # Runs Monday-Friday at 10:15 UTC
+    - cron: '15 10 * * 1-5'
+  workflow_dispatch:  # Allow manual trigger
+
+jobs:
+  send-alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run alert cycle
+        working-directory: ./RegimeSwing_Final_Deploy
+        run: |
+          python -m alerts.scanner_alert \
+            --top-n 5 \
+            --min-score 60 \
+            --no-backtest  # Skip backtest for speed in CI
+
+      - name: Log completion
+        run: echo "Alert cycle completed at $(date)"
+
+  # Optional: Run backtest validation weekly
+  weekly-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: github.event_name == 'schedule' && github.event.schedule == '15 10 * * 1'  # Only on Mondays
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies (with local extras)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-local.txt
+
+      - name: Run walk-forward backtest
+        working-directory: ./RegimeSwing_Final_Deploy
+        run: |
+          python -c "
+          import yaml
+          from data.fetcher import create_fetcher
+          from indicators.regime import RegimeDetector
+          from strategies.swing import run_all_strategies
+          from backtest.engine import BacktestConfig, run_backtest
+          import logging
+          logging.basicConfig(level=logging.INFO)
+
+          with open('config.yaml', 'r') as f:
+              cfg = yaml.safe_load(f)
+
+          bt_config = BacktestConfig(
+              start_date='2022-01-01',
+              end_date='2024-12-31',
+              initial_capital=cfg['capital']['initial'],
+              max_risk_per_trade=cfg['capital']['max_risk_per_trade'],
+              walk_forward_train_years=2,
+              walk_forward_test_years=1,
+              walk_forward_step_years=1,
+              monte_carlo_sims=100
+          )
+
+          fetcher = create_fetcher()
+          symbols = fetcher.nifty200_symbols[:50]  # Test with 50 symbols for speed
+
+          def strategy_func(df, _, regime_info):
+              return run_all_strategies(df, cfg, regime_info)
+
+          detector = RegimeDetector(cfg)
+          result = run_backtest(bt_config, fetcher, strategy_func, symbols, detector)
+
+          print('=== BACKTEST RESULTS ===')
+          for k, v in result.metrics.items():
+              print(f'  {k}: {v}')
+          print('=== MONTE CARLO ===')
+          for k, v in result.monte_carlo.items():
+              print(f'  {k}: {v:.4f}' if isinstance(v, float) else f'  {k}: {v}')
+          "

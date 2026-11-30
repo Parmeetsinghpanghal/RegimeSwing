@@ -757,7 +757,14 @@ def render_dashboard_page(params):
             icon = "✅" if should_opt else "❌"
             st.write(f"{icon} Options Selling: {reason_opt}")
             if should_opt and opt_params:
-                opt_df = pd.DataFrame(list(opt_params.items()), columns=['Parameter', 'Value'])
+                # Convert tuples to strings for Arrow serialization compatibility
+                display_params = {}
+                for k, v in opt_params.items():
+                    if isinstance(v, tuple):
+                        display_params[k] = f"{v[0]}–{v[1]}"
+                    else:
+                        display_params[k] = v
+                opt_df = pd.DataFrame(list(display_params.items()), columns=['Parameter', 'Value'])
                 st.dataframe(opt_df, width='stretch', hide_index=True)
     except Exception as e:
         st.warning(f"Regime detection error: {e}")

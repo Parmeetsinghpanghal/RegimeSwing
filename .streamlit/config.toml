@@ -1,24 +1,19 @@
-# Streamlit Configuration for RegimeSwing Dashboard
-
 [server]
 headless = true
 port = 8501
 enableCORS = false
 enableXsrfProtection = true
-maxUploadSize = 50
-maxMessageSize = 50
+maxUploadSize = 200
+maxMessageSize = 200
 
 [browser]
 gatherUsageStats = false
-serverAddress = "localhost"
-serverPort = 8501
 
 [theme]
-base = "dark"
 primaryColor = "#00cc88"
-backgroundColor = "#0e1117"
-secondaryBackgroundColor = "#1e2329"
-textColor = "#fafafa"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f0f2f6"
+textColor = "#262730"
 font = "sans serif"
 
 [runner]
@@ -28,4 +23,8 @@ fixMatplotlib = true
 
 [logger]
 level = "info"
-messageFormat = "%(asctime)s | %(levelname)s | %(message)s"
+messageFormat = "%(asctime)s %(levelname)s %(name)s %(message)s"
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = true

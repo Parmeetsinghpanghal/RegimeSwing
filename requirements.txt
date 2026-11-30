@@ -13,6 +13,9 @@ requests>=2.31.0
 # Technical analysis (pure pandas, no pandas_ta)
 scipy>=1.8.0
 
+# Quantitative analysis / tearsheets
+quantstats>=0.0.59
+
 # Utilities
 feedparser>=6.0.10
 beautifulsoup4>=4.12.0

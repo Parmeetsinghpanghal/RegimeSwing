@@ -10,6 +10,7 @@ streamlit>=1.29.0
 yfinance>=0.2.21
 requests>=2.31.0
 scipy>=1.8.0
+quantstats>=0.0.59
 feedparser>=6.0.10
 beautifulsoup4>=4.12.0
 lxml>=4.9.0
