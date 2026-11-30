@@ -19,6 +19,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Fetch full history for git log
+
+      - name: Verify checkout
+        run: |
+          ls -la
+          git status
+          git log -1 --pretty=format:"%s"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -51,6 +59,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify checkout
+        run: |
+          ls -la
+          git status
+          git log -1 --pretty=format:"%s"
 
       - name: Set up Python
         uses: actions/setup-python@v5
