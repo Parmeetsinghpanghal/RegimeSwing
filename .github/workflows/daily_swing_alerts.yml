@@ -1,9 +1,9 @@
-name: Daily Swing Alerts (3:45 PM IST)
+name: Intraday Swing Alerts (8:30 AM IST)
 
 on:
   schedule:
-    # Runs Monday-Friday at 10:15 UTC = 3:45 PM IST
-    - cron: '15 10 * * 1-5'
+    # Runs Monday-Friday at 3:00 UTC = 8:30 AM IST
+    - cron: '0 3 * * 1-5'
   workflow_dispatch:  # Manual trigger
     inputs:
       top_n:
@@ -51,7 +51,7 @@ jobs:
       - name: Create logs directory
         run: mkdir -p logs
 
-      - name: Run Swing Alert Generator
+      - name: Run Intraday Swing Alert Generator
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -72,7 +72,7 @@ jobs:
       - name: Summary
         if: always()
         run: |
-          echo "## Swing Alerts Summary" >> $GITHUB_STEP_SUMMARY
+          echo "## Intraday Swing Alerts Summary" >> $GITHUB_STEP_SUMMARY
           echo "- **Run Time**: $(date -u)" >> $GITHUB_STEP_SUMMARY
           echo "- **Trigger**: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
           if [ -f logs/alerts_sent.db ]; then
