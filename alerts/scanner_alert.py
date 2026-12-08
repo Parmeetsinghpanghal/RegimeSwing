@@ -164,7 +164,7 @@ def format_telegram_message(scores, regime_info: Dict, top_n: int = 5) -> str:
 
     for i, s in enumerate(scores[:top_n], 1):
         entry = s.factor_scores[0].metadata.get('ema20', 0) if s.factor_scores else 0
-        stop = s.factor_scores[0].metadata.get('chandelier', 0) if s.factor_scores else 0
+        stop = next((f.metadata.get('chandelier', 0) for f in s.factor_scores if f.name == 'Structure'), 0) if s.factor_scores else 0
 
         # Get actual signal details
         risk_r = (entry - stop) / entry * 100 if entry > 0 and stop > 0 else 0
@@ -261,7 +261,7 @@ def run_alert_cycle(config: Dict, top_n: int = 5, min_score: float = 60,
     new_alerts = []
     for s in top_picks:
         entry = s.factor_scores[0].metadata.get('ema20', 0) if s.factor_scores else 0
-        stop = s.factor_scores[0].metadata.get('chandelier', 0) if s.factor_scores else 0
+        stop = next((f.metadata.get('chandelier', 0) for f in s.factor_scores if f.name == 'Structure'), 0) if s.factor_scores else 0
 
         if not is_alert_sent(s.symbol, today, entry, stop):
             new_alerts.append(s)
@@ -280,7 +280,7 @@ def run_alert_cycle(config: Dict, top_n: int = 5, min_score: float = 60,
         # Record alerts
         for s in new_alerts:
             entry = s.factor_scores[0].metadata.get('ema20', 0) if s.factor_scores else 0
-            stop = s.factor_scores[0].metadata.get('chandelier', 0) if s.factor_scores else 0
+            stop = next((f.metadata.get('chandelier', 0) for f in s.factor_scores if f.name == 'Structure'), 0) if s.factor_scores else 0
             targets = []
 
             alert = AlertRecord(
