@@ -30,6 +30,10 @@ jobs:
     permissions:
       contents: read
 
+    defaults:
+      run:
+        working-directory: ./RegimeSwing_Final_Deploy
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -73,8 +77,13 @@ jobs:
           echo "- **Trigger**: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
           if [ -f logs/alerts_sent.db ]; then
             echo "- **Database**: ✅ Created" >> $GITHUB_STEP_SUMMARY
-            sqlite3 logs/alerts_sent.db "SELECT COUNT(*) as total FROM alerts_sent;" | \
-              sed 's/^/- **Total Alerts Stored**: /' >> $GITHUB_STEP_SUMMARY
-            sqlite3 logs/alerts_sent.db "SELECT COUNT(*) as today FROM alerts_sent WHERE date = date('now');" | \
-              sed 's/^/- **Today\'s Alerts**: /' >> $GITHUB_STEP_SUMMARY
+            python -c "
+import sqlite3
+conn = sqlite3.connect('logs/alerts_sent.db')
+c = conn.cursor()
+c.execute('SELECT COUNT(*) FROM alerts_sent;')
+print('- **Total Alerts Stored**: ' + str(c.fetchone()[0]))
+c.execute('SELECT COUNT(*) FROM alerts_sent WHERE date = date("now");')
+print('- **Today\'s Alerts**: ' + str(c.fetchone()[0]))
+" >> $GITHUB_STEP_SUMMARY
           fi
