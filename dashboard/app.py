@@ -1171,7 +1171,7 @@ def render_scoring_page(params):
     # Run scoring
     if st.button("🚀 Run Full Universe Scan", type="primary"):
         with st.spinner("Scoring all symbols..."):
-            scorer = create_scorer(config.get('scoring'))
+            scorer = create_scorer(config)
             scores = scorer.score_universe(df, regime_info, 'trend_pullback', min_score=0)
             top_picks = scorer.get_top_picks(scores, top_n=params['top_n'], require_backtest=params['require_backtest'])
 
